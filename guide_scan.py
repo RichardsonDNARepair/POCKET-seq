@@ -3,6 +3,7 @@ import csv
 import json
 import re
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import chain
 
@@ -11,19 +12,21 @@ import pysam
 
 from common import DATA, open_text, table_writer
 from energy import HeightModel
+from shortlist import add_candidate, ranking_database, seed_pam_bounds, write_shortlist
 import weissman
 
 RC = str.maketrans("ACGT", "TGCA")
 KEYS = ["target_chrom", "target_start0", "target_end0"]
 BLOCK = 1_000_000
 METRICS = ["sites", "scored_sites", "mean_eta", "sum_eta", "max_eta"]
+RANK_FIELDS = ["rank_eligible_sites", "shortlist_sites", "shortlist_promoter_sites"]
 SUMMARY = ["seed_8nt", "extension_p9_p12", "target_status", "excluded_intended_sites",
            "genome_perfect_matches", *["genome_" + k for k in METRICS],
-           *["promoter_" + k for k in METRICS]]
+           *["promoter_" + k for k in METRICS], *RANK_FIELDS]
 SITE_FIELDS = ["guide", "chrom", "start0", "end0", "strand", "sequence_5to3", "genomic_seed_8nt",
                "seed_mid0", "seed_mismatches", "branch", "full_spacer_match", "E12", "GC250",
                "callable_flank_bases", "post_PAM_base", "post1_G", "eta", "target_status",
-               "promoter_gene_ids", "promoter_gene_names"]
+               "promoter_gene_ids", "promoter_gene_names", "predicted_nCPM"]
 
 
 @dataclass
@@ -149,114 +152,170 @@ def matches(sequence, first, stop, index):
 
 def scan_chrom(fa, chrom, index):
     length = fa.get_reference_length(chrom)
-    for a in range(0, length-22, BLOCK):
-        b = min(a+BLOCK, length-22)
-        lo, hi = max(0, a-250), min(length, b+22+250)
-        forward = fa.fetch(chrom, lo, hi).upper()
+    for block_start in range(0, length - 22, BLOCK):
+        block_end = min(block_start + BLOCK, length - 22)
+        left = max(0, block_start - 250)
+        right = min(length, block_end + 22 + 250)
+        forward = fa.fetch(chrom, left, right).upper()
         for strand in ("+", "-"):
             if strand == "+":
                 dna = forward
-                first, stop = a-lo, b-lo
+                first, stop = block_start - left, block_end - left
             else:
                 dna = forward.translate(RC)[::-1]
-                first, stop = hi-b-22, hi-a-22
-            for pos, site, seq, mismatches in matches(dna, first, stop, index):
-                start = lo+pos if strand == "+" else hi-pos-23
-                flanks = dna[max(0, pos-250):pos] + dna[pos+23:pos+273]
-                n = sum(flanks.count(base) for base in "ACGT")
-                gc = (flanks.count("C")+flanks.count("G"))/n if n else None
-                post = dna[pos+23:pos+24] or "N"
-                yield start, strand, site, seq, mismatches, gc, n, post
+                first, stop = right - block_end - 22, right - block_start - 22
+            for offset, site, guide, mismatches in matches(dna, first, stop, index):
+                start = left + offset if strand == "+" else right - offset - 23
+                flanks = dna[max(0, offset - 250):offset] + dna[offset + 23:offset + 273]
+                callable_bases = sum(flanks.count(base) for base in "ACGT")
+                gc = (flanks.count("C") + flanks.count("G")) / callable_bases if callable_bases else None
+                post = dna[offset + 23:offset + 24] or "N"
+                yield start, strand, site, guide, mismatches, gc, callable_bases, post
 
 
 def target_map(rows, fa, chosen, top5=False):
     targets = {}
-    for r in rows:
-        if r.get("target_chrom", "") in {"", ".", "NA"}:
+    for row in rows:
+        chrom = row.get("target_chrom", "")
+        if chrom in {"", ".", "NA"}:
             continue
-        chrom, start, end = r["target_chrom"], int(r["target_start0"]), int(r["target_end0"])
+        start, end = int(row["target_start0"]), int(row["target_end0"])
+        name = row["guide"]
         if chrom not in chosen or end > fa.get_reference_length(chrom):
-            raise ValueError(f"{r['guide']}: intended interval outside requested reference contigs")
-        s = fa.fetch(chrom, start, end).upper()
-        seq = spacer(r)[1:] if top5 else spacer(r)
-        strands = [st for st, z in [("+", s), ("-", s.translate(RC)[::-1])]
-                   if z.endswith("GG") and z[:20].endswith(seq) and re.fullmatch("[ACGT]{23}", z)]
+            raise ValueError(f"{name}: intended interval outside requested reference contigs")
+        forward = fa.fetch(chrom, start, end).upper()
+        spacer_seq = spacer(row)[1:] if top5 else spacer(row)
+        orientations = [("+", forward), ("-", forward.translate(RC)[::-1])]
+        strands = [strand for strand, site in orientations if re.fullmatch("[ACGT]{21}GG", site)
+                   and site[:20].endswith(spacer_seq)]
         if len(strands) != 1:
-            raise ValueError(f"{r['guide']}: intended 23-mer does not uniquely match this spacer + NGG on the supplied FASTA")
-        targets[r["guide"]] = (chrom, start, strands[0])
+            raise ValueError(f"{name}: intended 23-mer does not uniquely match this spacer + NGG on the supplied FASTA")
+        targets[name] = (chrom, start, strands[0])
     return targets
+
+
+def reference_contigs(fasta, contigs, assembly, promoters):
+    chosen = tuple(fasta.references) if contigs is None else contigs
+    unknown = set(chosen) - set(fasta.references)
+    if unknown:
+        raise ValueError("Requested contigs absent from FASTA: " + ", ".join(sorted(unknown)[:8]))
+    if assembly == "hg19":
+        sizes = json.loads((DATA / "hg19_primary_lengths.json").read_text())
+        if any(c in sizes and fasta.get_reference_length(c) != sizes[c] for c in chosen):
+            raise ValueError("FASTA chromosome lengths disagree with hg19")
+    missing = set(promoters.positions) - set(fasta.references)
+    if missing and contigs is None:
+        raise ValueError("TSS contigs absent from FASTA: " + ", ".join(sorted(missing)[:8]))
+    shared = set(chosen) & promoters.positions.keys()
+    if not shared or any(promoters.positions[c][-1] >= fasta.get_reference_length(c) for c in shared):
+        raise ValueError("TSS coordinates or contig names disagree with the selected genome")
+    return chosen
+
+
+def intended_peak_bounds(guides, targets, fasta):
+    peaks = {}
+    for row in guides:
+        guide = row["guide"]
+        bounds = [row.get(key, "") for key in ("target_peak_start0", "target_peak_end0")]
+        supplied = [v not in {"", ".", "NA"} for v in bounds]
+        if not any(supplied):
+            continue
+        if not all(supplied) or guide not in targets:
+            raise ValueError(f"{guide}: an intended peak needs both bounds and a verified target interval")
+        start, end = map(int, bounds)
+        chrom, target, _ = targets[guide]
+        if not (0 <= start < end <= fasta.get_reference_length(chrom) and start < target+23 and target < end):
+            raise ValueError(f"{guide}: intended peak must be on the reference and overlap the intended target")
+        peaks[guide] = (chrom, start, end)
+    return peaks
+
+
+def overlaps_intended_peak(peak, chrom, left, right):
+    return peak is not None and peak[0] == chrom and peak[1] < right and left < peak[2]
+
+
+def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoters, window, scope, writer, db):
+    genome, proximal = defaultdict(Magnitudes), defaultdict(Magnitudes)
+    perfect, excluded = defaultdict(int), defaultdict(int)
+    index = SeedIndex(by_sequence)
+    for contig_index, chrom in enumerate(contigs):
+        for start, strand, site, spacer_seq, mismatches, gc, callable_bases, post in scan_chrom(fasta, chrom, index):
+            energy = model.e12(spacer_seq, site)
+            eta = model.eta(energy, gc, post) if gc is not None else None
+            full_match = site[:20].endswith(spacer_seq)
+            left, right = seed_pam_bounds(start, strand)
+            center = start + (15.5 if strand == "+" else 6.5)
+            nearby = promoters.near(chrom, center, window)
+            for guide in by_sequence[spacer_seq]:
+                intended = targets.get(guide) == (chrom, start, strand)
+                perfect[guide] += int(full_match)
+                if intended:
+                    excluded[guide] += 1
+                else:
+                    genome[guide].add(eta)
+                    if nearby:
+                        proximal[guide].add(eta)
+
+                exact_20mer = site[:20] == spacer_seq
+                if (db is not None and eta is not None and not intended and not exact_20mer
+                        and not overlaps_intended_peak(peaks.get(guide), chrom, left, right)):
+                    add_candidate(db, guide, contig_index, start, strand, eta, site, mismatches, energy, gc, post)
+
+                if scope != "all" and not (scope == "promoter" and nearby):
+                    continue
+                genes = sorted({(t.gene_id, t.gene_name) for t in nearby})
+                status = "intended" if intended else ("off_target" if guide in targets else "unknown")
+                writer.writerow(dict(guide=guide, chrom=chrom, start0=start, end0=start+23, strand=strand,
+                    sequence_5to3=site, genomic_seed_8nt=site[12:20], seed_mid0=center, seed_mismatches=mismatches,
+                    branch="exact8" if mismatches == 0 else "one_mm_plus_exact_p9_p12",
+                    full_spacer_match=int(full_match), E12=energy, GC250=gc if gc is not None else "NA",
+                    callable_flank_bases=callable_bases, post_PAM_base=post, post1_G=int(post == "G"),
+                    eta=eta if eta is not None else "NA", predicted_nCPM=2**eta if eta is not None else "NA",
+                    target_status=status, promoter_gene_ids=";".join(g[0] for g in genes),
+                    promoter_gene_names=";".join(g[1] for g in genes)))
+    return genome, proximal, perfect, excluded
 
 
 def run(args, out, promoters, contigs):
     headings, guides, top5 = read_guides(args.guides)
-    if args.emit_sites is None:
-        args.emit_sites = "none" if top5 else "promoter"
-    by_seq = defaultdict(list)
-    for r in guides:
-        by_seq[spacer(r)].append(r["guide"])
-    model = HeightModel()
-    genome, promoter = defaultdict(Magnitudes), defaultdict(Magnitudes)
-    perfect, excluded = defaultdict(int), defaultdict(int)
+    scope = args.emit_sites or ("none" if top5 else "promoter")
+    by_sequence = defaultdict(list)
+    for row in guides:
+        by_sequence[spacer(row)].append(row["guide"])
     if not args.fasta.is_file() or not args.fasta.with_name(args.fasta.name+".fai").is_file():
         raise ValueError("Provide a FASTA with its .fai index (create with pysam.faidx or samtools faidx)")
-    with pysam.FastaFile(str(args.fasta)) as fa, table_writer(out/"sites.tsv.gz", SITE_FIELDS) as writer:
-        chosen = tuple(fa.references) if contigs is None else contigs
-        if set(chosen)-set(fa.references):
-            raise ValueError("Requested contigs absent from FASTA: "+", ".join(sorted(set(chosen)-set(fa.references))[:8]))
-        if args.assembly == "hg19":
-            sizes = json.loads((DATA/"hg19_primary_lengths.json").read_text())
-            if any(c in sizes and fa.get_reference_length(c) != sizes[c] for c in chosen):
-                raise ValueError("FASTA chromosome lengths disagree with hg19")
-        missing = set(promoters.positions)-set(fa.references)
-        if missing and contigs is None:
-            raise ValueError("TSS contigs absent from FASTA: "+", ".join(sorted(missing)[:8]))
-        common = set(chosen)&promoters.positions.keys()
-        if not common or any(promoters.positions[c][-1] >= fa.get_reference_length(c) for c in common):
-            raise ValueError("TSS coordinates or contig names disagree with the selected genome")
+
+    model = HeightModel()
+    bulk = scope == "none" and len(by_sequence) >= 1000
+    rank_counts = {}
+    with pysam.FastaFile(str(args.fasta)) as fasta, table_writer(out / "sites.tsv.gz", SITE_FIELDS) as writer:
+        chosen = reference_contigs(fasta, contigs, args.assembly, promoters)
         if top5:
-            weissman.resolve_targets(guides, fa, set(chosen), promoters, args.assembly)
-        targets = target_map(guides, fa, set(chosen), top5)
-        bulk = args.emit_sites == "none" and len(by_seq) >= 1000
+            weissman.resolve_targets(guides, fasta, set(chosen), promoters, args.assembly)
+        targets = target_map(guides, fasta, set(chosen), top5)
+        peaks = intended_peak_bounds(guides, targets, fasta)
         if bulk:
             from library_summary import summarize
-            genome, promoter, perfect, excluded = summarize(fa, chosen, guides, targets, promoters, args.window, model)
+            genome, proximal, perfect, excluded = summarize(fasta, chosen, guides, targets, promoters, args.window, model)
         else:
-            idx = SeedIndex(by_seq)
-        for chrom in (() if bulk else chosen):
-            for start, st, site, seq, mm, gc, n, post in scan_chrom(fa, chrom, idx):
-                center = start+(15.5 if st == "+" else 6.5)
-                promoters_here = promoters.near(chrom, center, args.window)
-                e = model.e12(seq, site)
-                eta = model.eta(e, gc, post) if gc is not None else None
-                full_match = site[:20].endswith(seq)
-                for name in by_seq[seq]:
-                    intended = targets.get(name) == (chrom, start, st)
-                    perfect[name] += int(full_match)
-                    if intended:
-                        excluded[name] += 1
-                    else:
-                        genome[name].add(eta)
-                        if promoters_here:
-                            promoter[name].add(eta)
-                    if args.emit_sites == "none" or (args.emit_sites == "promoter" and not promoters_here):
-                        continue
-                    genes = sorted({(t.gene_id, t.gene_name) for t in promoters_here})
-                    writer.writerow(dict(guide=name, chrom=chrom, start0=start, end0=start+23, strand=st,
-                        sequence_5to3=site, genomic_seed_8nt=site[12:20], seed_mid0=center, seed_mismatches=mm,
-                        branch="exact8" if mm == 0 else "one_mm_plus_exact_p9_p12", full_spacer_match=int(full_match),
-                        E12=e, GC250=gc if n else "NA", callable_flank_bases=n, post_PAM_base=post,
-                        post1_G=int(post == "G"), eta=eta if n else "NA",
-                        target_status="intended" if intended else ("off_target" if name in targets else "unknown"),
-                        promoter_gene_ids=";".join(gid for gid, _ in genes),
-                        promoter_gene_names=";".join(symbol for _, symbol in genes)))
-    with table_writer(out/"guide_summary.tsv", headings+SUMMARY) as writer:
-        for r in guides:
-            name = r["guide"]
-            seq = spacer(r)
-            if name in targets and excluded[name] != 1:
-                raise ValueError(f"{name}: expected exactly one verified intended site")
-            writer.writerow(dict(r, seed_8nt=seq[-8:], extension_p9_p12=seq[-12:-8],
-                target_status="specified" if name in targets else "unknown", excluded_intended_sites=excluded[name],
-                genome_perfect_matches=perfect[name], **genome[name].values("genome"), **promoter[name].values("promoter")))
-    return dict(model=model.model_id, contigs_scanned=chosen, guide_rows=len(guides), unique_spacers=len(by_seq),
-                original_weissman_top5=top5, exact_word_summary=bulk, emitted_site_scope=args.emit_sites)
+            ranking = nullcontext(None) if scope == "none" else ranking_database()
+            with ranking as db:
+                genome, proximal, perfect, excluded = enumerate_sites(
+                    fasta, chosen, by_sequence, targets, peaks, model, promoters, args.window, scope, writer, db)
+                if db is not None:
+                    names = [row["guide"] for row in guides]
+                    rank_counts = write_shortlist(db, out / "shortlist.tsv.gz", names, chosen, promoters, args.window)
+
+    with table_writer(out / "guide_summary.tsv", headings + SUMMARY) as writer:
+        for row in guides:
+            guide = row["guide"]
+            seq = spacer(row)
+            if guide in targets and excluded[guide] != 1:
+                raise ValueError(f"{guide}: expected exactly one verified intended site")
+            writer.writerow(dict(row, seed_8nt=seq[-8:], extension_p9_p12=seq[-12:-8],
+                target_status="specified" if guide in targets else "unknown", excluded_intended_sites=excluded[guide],
+                genome_perfect_matches=perfect[guide], **genome[guide].values("genome"),
+                **proximal[guide].values("promoter"), **dict(zip(RANK_FIELDS, rank_counts.get(guide, ("NA",)*3)))))
+    return dict(model=model.model_id, contigs_scanned=chosen, guide_rows=len(guides), unique_spacers=len(by_sequence),
+                original_weissman_top5=top5, exact_word_summary=bulk, emitted_site_scope=scope,
+                shortlist_fraction=0.05 if scope != "none" else None, supplied_intended_peaks=len(peaks))

@@ -22,14 +22,24 @@ def parser():
     g = modes.add_parser("guides", parents=[common], help="Genome-wide branched seed search and four-factor scoring")
     g.add_argument("--guides", type=Path, required=True, help="Spacer list, guide_sequence TSV, or original Weissman v2 Top5 file")
     g.add_argument("--fasta", type=Path, required=True, help="Indexed genome FASTA")
-    g.add_argument("--emit-sites", choices=["all", "promoter", "none"], help="Detail rows to write (default: none for original Top5, promoter otherwise); summaries cover both scopes")
+    g.add_argument("--emit-sites", choices=["all", "promoter", "shortlist", "none"],
+                   help="Write all sites, promoter sites, or just the ranked shortlist. none gives summaries only. "
+                        "Default: promoter for generic inputs, none for original Weissman Top5.")
     p = modes.add_parser("peaks", parents=[common], help="Rank replicate-supported MACS3 promoter peaks for one guide")
     p.add_argument("--guide", required=True, help="Guide/sample label")
     p.add_argument("--replicates", type=Path, nargs="+", required=True, help="Separate narrowPeak or MACS3 text peaks.xls files from independent replicates")
     p.add_argument("--pooled", type=Path, help="Optional pooled calls used for boundaries and representative summit")
+    p.add_argument("--summit-source", choices=["core", "replicates"], default="core",
+                   help="Use the highest-enrichment call overlapping the chosen replicate core (in-house), "
+                        "or the strongest directly supported replicate call (Rohatgi).")
     p.add_argument("--q", type=float, default=.05, help="Maximum replicate-call q-value (default 0.05)")
+    p.add_argument("--signal", choices=["nCPM", "fold_enrichment"],
+                   help="Rank by normalized fragment signal (manuscript) or peak-call enrichment. "
+                        "Default: nCPM when fragment inputs are given, fold_enrichment otherwise.")
     p.add_argument("--fragments", nargs="+", type=Path, help="One QC-filtered fragment BED per replicate for nCPM")
     p.add_argument("--effective-sizes", nargs="+", type=float, help="Effective retained-fragment library sizes in replicate order")
+    p.add_argument("--shortlist", type=Path, help="shortlist.tsv.gz from guides on the same assembly, for direct seed/peak overlaps")
+    p.add_argument("--support-bed", type=Path, help="Optional same-guide, same-build BED of external replicate-supported loci (Rohatgi filter)")
     p.add_argument("--target", nargs=3, metavar=("CHROM", "START0", "END0"), help="Intended interval in BED coordinates")
     p.add_argument("--pathways", type=Path, help="Gene-to-term TSV[.gz]; required except for hg19")
     return base
