@@ -142,6 +142,47 @@ class Workflows(unittest.TestCase):
         with self.assertRaises(SystemExit):self.run_cmd("peaks","invalid","--guide","g","--replicates",p1,p1,"--pathways",self.terms)
         self.assertFalse((self.root/"invalid").exists())
 
+    def test_guide_go_terms_follow_promoter_order_in_both_outputs(self):
+        with self.tss.open("a") as stream:
+            stream.write("scaffold\t1102\t+\tid3\tGene3\nscaffold\t1103\t+\tid1\tGene1\n")
+        self.terms.write_text("gene_id\tgene_name\tterm_id\tterm_name\n"
+                              "\tGene1\tGO:2\tSecond term\nid1\t\tGO:1\tFirst term\n"
+                              "\tGene1\tGO:1\tFirst term\nid3\t\tGO:3\tThird; term | example\n")
+        fasta = self.root / "genes.fa"
+        site = "A" + GUIDE[1:] + "CGG"
+        fasta.write_text(">scaffold\n" + "N"*500 + (site+"N"*10)*40 + "N"*1200 + site + "\n")
+        pysam.faidx(str(fasta))
+        guides = self.root / "guides.txt"
+        guides.write_text(GUIDE + "\n")
+        args = ("--fasta", fasta, "--guides", guides)
+        self.run_cmd("guides", "baseline", *args)
+        self.run_cmd("guides", "annotated", *args, "--pathways", self.terms)
+        self.run_cmd("guides", "all", *args, "--pathways", self.terms, "--emit-sites", "all")
+        self.run_cmd("guides", "short", *args, "--pathways", self.terms, "--emit-sites", "shortlist")
+        expected_ids = "GO:1;GO:2 |  | GO:3"
+        expected_names = r"First term;Second term |  | Third\; term \| example"
+        for name in ["sites.tsv.gz", "shortlist.tsv.gz"]:
+            baseline = read_rows(self.root/"baseline"/name)
+            rows = read_rows(self.root/"annotated"/name)
+            self.assertTrue(rows)
+            self.assertEqual(len(baseline), len(rows))
+            for old, new in zip(baseline, rows):
+                self.assertEqual((old.pop("term_ids"), old.pop("term_names")), ("", ""))
+                annotated = bool(new["promoter_gene_ids"])
+                if annotated:
+                    self.assertEqual(new["promoter_gene_ids"], "id1;id2;id3")
+                self.assertEqual((new.pop("term_ids"), new.pop("term_names")),
+                                 (expected_ids, expected_names) if annotated else ("", ""))
+                self.assertEqual(old, new)
+        all_rows = read_rows(self.root/"all/sites.tsv.gz")
+        self.assertTrue(any(not row["promoter_gene_names"] for row in all_rows))
+        for row in all_rows:
+            if not row["promoter_gene_names"]:
+                self.assertEqual((row["term_ids"], row["term_names"]), ("", ""))
+        shortlist = read_rows(self.root/"short/shortlist.tsv.gz")
+        self.assertTrue(any(row["term_ids"] == expected_ids for row in shortlist))
+        self.assertEqual(shortlist, read_rows(self.root/"annotated/shortlist.tsv.gz"))
+
     def test_three_replicates_need_one_shared_base(self):
         paths = [self.root / f"r{i}.narrowPeak" for i in range(3)]
         for i, ((a, b), path) in enumerate(zip([(100, 120), (110, 130), (120, 140)], paths)):

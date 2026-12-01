@@ -147,6 +147,13 @@ guide_summary.tsv adds these fields to each input guide:
   promoter_max_eta         Highest promoter eta for the guide.
   genome_*                 The corresponding metrics over all selected contigs.
 
+sites.tsv.gz and shortlist.tsv.gz include term_ids and term_names for nearby genes.
+The hg19 default is the same human GO Biological Process lookup used for ChIP peaks.
+Within each gene, semicolons separate terms in corresponding ID/name order. For
+multiple genes, " | " separates groups in promoter_gene_ids order, including empty
+groups for unannotated genes. Both fields are blank when no terms match. A backslash
+escapes a literal semicolon, vertical bar, or backslash in a term ID or name.
+
 A site near multiple genes counts once per guide. Its linked gene IDs and names
 appear in matching order in sites.tsv.gz. Sites with identical sequences at distinct
 coordinates count separately. An empty set has sum zero, mean NA and maximum NA.
@@ -182,7 +189,8 @@ transcript per gene to reproduce the manuscript convention. Use identical contig
 for peaks, FASTA and annotation. Other assemblies default to all FASTA contigs;
 --contigs primary.txt restricts a scan to one listed contig per line.
 
-For peaks outside hg19, supply --pathways with the corresponding gene-to-term TSV.
+Outside hg19, use --pathways to annotate guide sites with your gene-to-term TSV.
+This mapping is optional for guides and required for peaks on other assemblies.
 This option can also override the bundled human annotation. Supply gene_id or gene_name,
 term_id, and optionally term_name. IDs must match the TSS annotation, including
 version suffixes when present. GO or curated pathway sets such as Reactome can be used.

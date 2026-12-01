@@ -20,6 +20,8 @@ python3 pocketseq.py guides --assembly hg19 --fasta /path/to/hg19.fa \
 
 The scanner requires NGG on either strand and either an exact match at p1–p8, or one mismatch at p1–p8 with exact matches at p9–p12. Position p1 is nearest the PAM. The guide score uses sequence alone. Promoter annotation follows scoring. The manuscript’s Figure 3G applies a separate top-5% selection within each guide’s eligible branched candidates.
 
+When you supply a guide sequence, the default site table (`sites.tsv.gz`) contains every branched seed match within ±1 kb of an annotated TSS. It and the genome-wide top-5% table (`shortlist.tsv.gz`) include `term_ids` and `term_names` for each linked promoter gene. hg19 uses the bundled GO Biological Process annotations automatically. Use `--pathways` for a custom gene-to-term table.
+
 **Rank replicated ChIP peaks.** This example ranks promoter peaks by replicate fold enrichment and annotates genes with GO Biological Process terms. To reproduce normalized height in nCPM, also supply filtered fragment BEDs and effective library sizes in replicate order.
 
 ```sh

@@ -1,5 +1,4 @@
 """Rank promoter-proximal loci supported by distinct MACS3 replicate calls."""
-import csv
 import math
 import heapq
 from itertools import groupby
@@ -9,7 +8,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from common import open_text, table_writer
+from common import GeneTerms, open_text, table_writer
 from peak_links import ShortlistIndex, SupportIntervals
 
 
@@ -134,26 +133,6 @@ def fragment_counts(path, loci):
     return counts
 
 
-def load_terms(path):
-    by_id, by_name = defaultdict(set), defaultdict(set)
-    with open_text(path) as stream:
-        reader = csv.DictReader(stream, delimiter="\t")
-        fields = set(reader.fieldnames or ())
-        if "term_id" not in fields or not {"gene_id", "gene_name"} & fields:
-            raise ValueError(f"{path}: annotations require term_id and gene_id or gene_name; term_name is optional")
-        for i, r in enumerate(reader, 2):
-            if None in r or None in r.values() or not r["term_id"]:
-                raise ValueError(f"{path}:{i}: invalid annotation row")
-            key = r.get("gene_id") or r.get("gene_name")
-            if not key:
-                raise ValueError(f"{path}:{i}: missing gene key")
-            dest = by_id if r.get("gene_id") else by_name
-            dest[key].add((r["term_id"], r.get("term_name", "") or r["term_id"]))
-    if not by_id and not by_name:
-        raise ValueError(f"{path}: empty pathway annotation")
-    return by_id, by_name
-
-
 def distinct_files(paths):
     identities = [(Path(p).stat().st_dev, Path(p).stat().st_ino) for p in paths]
     if len(set(identities)) != len(paths):
@@ -262,7 +241,7 @@ def measure_signals(loci, args, contigs):
 def run(args, out, promoters, contigs):
     paths = validate_inputs(args)
     target = target_interval(args, contigs)
-    terms_id, terms_name = load_terms(args.pathways)
+    gene_terms = GeneTerms(args.pathways)
     loci, per_file = replicated_loci(args, paths, promoters, contigs, target)
     before_support = len(loci)
     if args.support_bed:
@@ -306,7 +285,7 @@ def run(args, out, promoters, contigs):
             if not intended:
                 rank += 1
             for gene in genes:
-                terms = sorted(terms_id.get(gene.gene_id, set()) | terms_name.get(gene.gene_name, set()))
+                terms = gene_terms.for_gene(gene.gene_id, gene.gene_name)
                 best = min((seed for seed in hits if abs(seed.midpoint-gene.position) <= args.window),
                            key=attrgetter("rank"), default=None)
                 row = dict(locus, best_branch_rank=best.rank if best else "NA", best_eta=best.eta if best else "NA",

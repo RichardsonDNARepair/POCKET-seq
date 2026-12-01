@@ -10,7 +10,7 @@ from itertools import chain
 import numpy as np
 import pysam
 
-from common import DATA, open_text, table_writer
+from common import DATA, GeneTerms, open_text, table_writer
 from energy import HeightModel
 from shortlist import add_candidate, ranking_database, seed_pam_bounds, write_shortlist
 import weissman
@@ -26,7 +26,7 @@ SUMMARY = ["seed_8nt", "extension_p9_p12", "target_status", "excluded_intended_s
 SITE_FIELDS = ["guide", "chrom", "start0", "end0", "strand", "sequence_5to3", "genomic_seed_8nt",
                "seed_mid0", "seed_mismatches", "branch", "full_spacer_match", "E12", "GC250",
                "callable_flank_bases", "post_PAM_base", "post1_G", "eta", "target_status",
-               "promoter_gene_ids", "promoter_gene_names", "predicted_nCPM"]
+               "promoter_gene_ids", "promoter_gene_names", "predicted_nCPM", "term_ids", "term_names"]
 
 
 @dataclass
@@ -234,7 +234,7 @@ def overlaps_intended_peak(peak, chrom, left, right):
     return peak is not None and peak[0] == chrom and peak[1] < right and left < peak[2]
 
 
-def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoters, window, scope, writer, db):
+def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoters, window, scope, writer, db, gene_terms):
     genome, proximal = defaultdict(Magnitudes), defaultdict(Magnitudes)
     perfect, excluded = defaultdict(int), defaultdict(int)
     index = SeedIndex(by_sequence)
@@ -263,7 +263,6 @@ def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoter
 
                 if scope != "all" and not (scope == "promoter" and nearby):
                     continue
-                genes = sorted({(t.gene_id, t.gene_name) for t in nearby})
                 status = "intended" if intended else ("off_target" if guide in targets else "unknown")
                 writer.writerow(dict(guide=guide, chrom=chrom, start0=start, end0=start+23, strand=strand,
                     sequence_5to3=site, genomic_seed_8nt=site[12:20], seed_mid0=center, seed_mismatches=mismatches,
@@ -271,14 +270,14 @@ def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoter
                     full_spacer_match=int(full_match), E12=energy, GC250=gc if gc is not None else "NA",
                     callable_flank_bases=callable_bases, post_PAM_base=post, post1_G=int(post == "G"),
                     eta=eta if eta is not None else "NA", predicted_nCPM=2**eta if eta is not None else "NA",
-                    target_status=status, promoter_gene_ids=";".join(g[0] for g in genes),
-                    promoter_gene_names=";".join(g[1] for g in genes)))
+                    target_status=status, **gene_terms.site_fields(nearby)))
     return genome, proximal, perfect, excluded
 
 
 def run(args, out, promoters, contigs):
     headings, guides, top5 = read_guides(args.guides)
     scope = args.emit_sites or ("none" if top5 else "promoter")
+    gene_terms = GeneTerms(args.pathways if scope != "none" else None)
     by_sequence = defaultdict(list)
     for row in guides:
         by_sequence[spacer(row)].append(row["guide"])
@@ -301,10 +300,10 @@ def run(args, out, promoters, contigs):
             ranking = nullcontext(None) if scope == "none" else ranking_database()
             with ranking as db:
                 genome, proximal, perfect, excluded = enumerate_sites(
-                    fasta, chosen, by_sequence, targets, peaks, model, promoters, args.window, scope, writer, db)
+                    fasta, chosen, by_sequence, targets, peaks, model, promoters, args.window, scope, writer, db, gene_terms)
                 if db is not None:
                     names = [row["guide"] for row in guides]
-                    rank_counts = write_shortlist(db, out / "shortlist.tsv.gz", names, chosen, promoters, args.window)
+                    rank_counts = write_shortlist(db, out / "shortlist.tsv.gz", names, chosen, promoters, args.window, gene_terms)
 
     with table_writer(out / "guide_summary.tsv", headings + SUMMARY) as writer:
         for row in guides:

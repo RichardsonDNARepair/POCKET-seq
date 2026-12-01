@@ -28,13 +28,13 @@ def add_candidate(db, guide, contig, start, strand, eta, sequence, mismatches, e
                (guide, contig, start, strand, eta, sequence, mismatches, e12, gc, post))
 
 
-def write_shortlist(db, path, guides, contigs, promoters, window):
+def write_shortlist(db, path, guides, contigs, promoters, window, gene_terms):
     db.execute("CREATE INDEX site_rank ON candidate (guide, eta DESC, contig, start, strand)")
     eligible = dict(db.execute("SELECT guide, COUNT(*) FROM candidate GROUP BY guide"))
     selected, proximal = Counter(), Counter()
     fields = ["guide", "branch_rank", "chrom", "start0", "end0", "strand", "seed_start0",
               "seed_end0", "seed_mid0", "sequence_5to3", "seed_mismatches", "E12", "GC250",
-              "post1_G", "eta", "predicted_nCPM", "promoter_gene_ids", "promoter_gene_names"]
+              "post1_G", "eta", "predicted_nCPM", "promoter_gene_ids", "promoter_gene_names", "term_ids", "term_names"]
     with table_writer(path, fields) as writer:
         for guide in guides:
             budget = round(eligible.get(guide, 0) / 20)
@@ -45,12 +45,11 @@ def write_shortlist(db, path, guides, contigs, promoters, window):
                 chrom = contigs[contig]
                 left, right = seed_pam_bounds(start, strand)
                 center = start + (15.5 if strand == "+" else 6.5)
-                genes = sorted({(t.gene_id, t.gene_name) for t in promoters.near(chrom, center, window)})
+                nearby = promoters.near(chrom, center, window)
                 writer.writerow(dict(guide=guide, branch_rank=rank, chrom=chrom, start0=start,
                     end0=start+23, strand=strand, seed_start0=left, seed_end0=right, seed_mid0=center,
                     sequence_5to3=seq, seed_mismatches=mm, E12=e12, GC250=gc, post1_G=int(post == "G"),
-                    eta=eta, predicted_nCPM=2**eta, promoter_gene_ids=";".join(g[0] for g in genes),
-                    promoter_gene_names=";".join(g[1] for g in genes)))
+                    eta=eta, predicted_nCPM=2**eta, **gene_terms.site_fields(nearby)))
                 selected[guide] += 1
-                proximal[guide] += bool(genes)
+                proximal[guide] += bool(nearby)
     return {guide: (eligible.get(guide, 0), selected[guide], proximal[guide]) for guide in guides}

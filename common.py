@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
+TERM_ESCAPES = str.maketrans({"\\": "\\\\", ";": "\\;", "|": "\\|"})
 
 
 def open_text(path, mode="rt"):
@@ -34,6 +35,46 @@ def table_rows(path, required):
             if None in row or None in row.values():
                 raise ValueError(f"{path}:{line}: inconsistent number of columns")
             yield row
+
+
+class GeneTerms:
+    def __init__(self, path):
+        self.by_id = defaultdict(set)
+        self.by_name = defaultdict(set)
+        if path is None:
+            return
+        with open_text(path) as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            fields = set(reader.fieldnames or ())
+            if "term_id" not in fields or not {"gene_id", "gene_name"} & fields:
+                raise ValueError(f"{path}: annotations require term_id and gene_id or gene_name; term_name is optional")
+            for i, row in enumerate(reader, 2):
+                if None in row or None in row.values() or not row["term_id"]:
+                    raise ValueError(f"{path}:{i}: invalid annotation row")
+                key = row.get("gene_id") or row.get("gene_name")
+                if not key:
+                    raise ValueError(f"{path}:{i}: missing gene key")
+                index = self.by_id if row.get("gene_id") else self.by_name
+                index[key].add((row["term_id"], row.get("term_name") or row["term_id"]))
+        if not self.by_id and not self.by_name:
+            raise ValueError(f"{path}: empty pathway annotation")
+
+    def for_gene(self, gene_id, gene_name):
+        return sorted(self.by_id.get(gene_id, set()) | self.by_name.get(gene_name, set()))
+
+    def site_fields(self, nearby):
+        genes = sorted({(t.gene_id, t.gene_name) for t in nearby})
+        id_groups, name_groups = [], []
+        for gene_id, gene_name in genes:
+            terms = self.for_gene(gene_id, gene_name)
+            id_groups.append(";".join(term.translate(TERM_ESCAPES) for term, _ in terms))
+            name_groups.append(";".join(name.translate(TERM_ESCAPES) for _, name in terms))
+        return {
+            "promoter_gene_ids": ";".join(gene_id for gene_id, _ in genes),
+            "promoter_gene_names": ";".join(name for _, name in genes),
+            "term_ids": " | ".join(id_groups) if any(id_groups) else "",
+            "term_names": " | ".join(name_groups) if any(name_groups) else "",
+        }
 
 
 @dataclass(frozen=True, order=True)
