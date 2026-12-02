@@ -41,6 +41,31 @@ class Workflows(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             main([mode, "--assembly", "custom", "--tss", str(self.tss), "--out", str(self.root/out), *map(str, args)])
 
+    def test_invalid_spacers_stop_before_scan_and_identify_input(self):
+        guides = self.root / "guides.tsv"
+        out = self.root / "results"
+        top5 = "\t".join(["library_guide", "", "Top5", "", "GENE", "", "", "", GUIDE[1:], ""])
+        header = "guide\tguide_sequence\n"
+        cases = [
+            (GUIDE + "\n" + GUIDE[:18], "guide_2", "18 nt. Expected 19 or 20 nt"),
+            (header + "long\t" + GUIDE + "A", "long", "21 nt. Expected 19 or 20 nt"),
+            (header + "with_pam\t" + GUIDE + "TGG", "with_pam", "23 nt. Expected 19 or 20 nt"),
+            (header + "empty\t", "empty", "0 nt. Expected 19 or 20 nt"),
+            (header + "ambiguous\tN" + GUIDE[1:], "ambiguous", "invalid spacer character(s) 'N'"),
+            (top5, "Top5 row 1 (library_guide)", "19 nt. Expected 20 nt"),
+        ]
+        for content, guide, message in cases:
+            with self.subTest(guide=guide):
+                guides.write_text(content + "\n")
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    main(["guides", "--assembly", "custom", "--tss", str(self.tss),
+                          "--guides", str(guides), "--fasta", str(self.root / "unused.fa"), "--out", str(out)])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(guide, stderr.getvalue())
+                self.assertIn(message, stderr.getvalue())
+                self.assertFalse(out.exists())
+
     def test_both_strands_boundaries_and_counts(self):
         rng = random.Random(28)
         ref = list("".join(rng.choices("ACGT", k=2600)))

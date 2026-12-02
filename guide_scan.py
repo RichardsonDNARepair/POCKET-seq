@@ -87,8 +87,13 @@ def read_guides(path):
         if not name or name in seen:
             raise ValueError(f"Empty or duplicated guide ID: {name!r}")
         seen.add(name)
-        if not re.fullmatch("[ACGT]{19,20}", spacer(row)):
-            raise ValueError(f"{name}: supply a 19- or 20-nt spacer without PAM, in guide orientation")
+        sequence = spacer(row)
+        if len(sequence) not in (19, 20):
+            raise ValueError(f"{path}: {name}: spacer length is {len(sequence)} nt. Expected 19 or 20 nt. "
+                             "Supply the spacer alone (5′ to 3′), excluding the PAM and cloning flanks.")
+        if not re.fullmatch("[ACGT]+", sequence):
+            invalid = ", ".join(repr(base) for base in sorted(set(sequence) - set("ACGT")))
+            raise ValueError(f"{path}: {name}: invalid spacer character(s) {invalid}. Use A, C, G, T or U.")
         supplied = [row.get(k, "") not in {"", ".", "NA"} for k in KEYS]
         if any(supplied) and not all(supplied):
             raise ValueError(f"{name}: supply all three intended target fields or none")

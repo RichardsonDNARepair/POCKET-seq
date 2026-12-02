@@ -21,7 +21,9 @@ def parser():
     common.add_argument("--window", type=int, default=1000, help="Inclusive distance to TSS (default 1000 bp)")
     common.add_argument("--out", type=Path, required=True, help="New result directory")
     g = modes.add_parser("guides", parents=[common], help="Genome-wide branched seed search and four-factor scoring")
-    g.add_argument("--guides", type=Path, required=True, help="Spacer list, guide_sequence TSV, or original Weissman v2 Top5 file")
+    g.add_argument("--guides", type=Path, required=True,
+                   help="19- or 20-nt spacers without PAM, one per line or in a guide_sequence TSV column. "
+                        "Also accepts original Weissman v2 Top5 files.")
     g.add_argument("--fasta", type=Path, required=True, help="Indexed genome FASTA")
     g.add_argument("--emit-sites", choices=["all", "promoter", "shortlist", "none"],
                    help="Write all sites, promoter sites, or just the ranked shortlist. none gives summaries only. "

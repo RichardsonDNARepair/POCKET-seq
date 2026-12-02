@@ -21,6 +21,9 @@ def read_row(fields, line):
         raise ValueError(f"Top5 row {line}: expected ten original columns with Top5 in column 3")
     row = dict(zip(COLUMNS, fields))
     sequence = row["guide_sequence"].upper()
+    if len(sequence) != 20:
+        raise ValueError(f"Top5 row {line} ({row['guide']}): column 9 spacer length is {len(sequence)} nt. "
+                         "Expected 20 nt (5′ G followed by 19 targeting bases).")
     if not re.fullmatch("G[ACGT]{19}", sequence):
         raise ValueError(f"Top5 row {line}: column 9 must be the 5′ G followed by 19 targeting bases")
     if row["oligo"].upper() != LEFT + sequence + RIGHT:

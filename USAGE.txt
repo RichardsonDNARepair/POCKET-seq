@@ -80,6 +80,8 @@ text file also works. Use a 19- or 20-nt spacer, 5' to 3', in guide orientation,
 without the PAM or a cloning extension. U and T are equivalent. For 19-nt guides,
 the spacer is PAM-aligned and the reference extraction uses the same 20+3 window.
 Repeated sequences with distinct guide IDs retain separate outputs and target assignments.
+An invalid spacer stops the run before the genome scan. A length error identifies
+the guide and reports its supplied length and the lengths accepted for that format.
 
 Original Weissman CRISPRi v2 Top5 file (human)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
