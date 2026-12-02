@@ -22,10 +22,11 @@ install the two additional Python packages in an environment of your choice:
     python3 -c 'import pysam; pysam.faidx("/path/to/hg19.fa")'
     python3 pocketseq.py guides --assembly hg19 --fasta /path/to/hg19.fa --guides examples/guides.tsv --out guide_result
 
-For just the annotated guide list, add --emit-sites none. Add --emit-sites all to
-retain coordinates and scores for every genomic candidate. Genome-wide and promoter
-summaries are calculated in all three modes. Ordinary guide inputs default to
-promoter detail. Original Weissman v2 Top5 input defaults to summary only.
+Ordinary guide lists default to promoter-site detail plus a genome-wide shortlist.
+--emit-sites all also lists every genomic candidate. --emit-sites shortlist writes
+only the ranked sites and guide summaries (sites.tsv.gz has just its header).
+--emit-sites none skips ranking and writes only all-site summaries. This is the
+default for headerless Weissman v2 Top5 input.
 For help use python3 pocketseq.py peaks --help or python3 pocketseq.py guides --help.
 
 Observed ChIP binding
@@ -44,33 +45,48 @@ Optional pooled calls can extend locus bounds. The highest-enrichment constituen
 call overlapping the common core supplies the summit. The output includes the full
 locus bounds, common core, representative summit, and individual peak names.
 
-Only loci with a summit within 1,000 bp (inclusive) of an annotated TSS enter the
-tables. Rank descends by geometric mean signal across replicates within a guide.
-Ties are ordered by chromosome and start. Each linked gene/TSS gets its own row
+All replicated loci appear in replicated_peaks.tsv. A summit within 1,000 bp
+(inclusive) of an annotated TSS qualifies for a promoter table. Rank descends by geometric mean signal across replicates within a guide.
+Ties follow the selected chromosome order and interval start (chromosome name
+when a contig order is unspecified). Each linked gene/TSS gets its own row
 and retains the same locus rank. Signed distances are positive downstream of the
 TSS in the gene's direction of transcription.
 
-With only peak calls the signal is MACS3 fold enrichment. To reproduce the
-manuscript's normalized fragment signal, append both arguments to the peaks command:
+Peak calls alone support MACS3 fold enrichment (--signal fold_enrichment).
+For manuscript nCPM, supply the normalization inputs in replicate order:
 
-    --fragments rep1.fragments.bed.gz rep2.fragments.bed.gz --effective-sizes 12747059.4093 10444511.3234
+    --signal nCPM --fragments rep1.fragments.bed.gz rep2.fragments.bed.gz --effective-sizes 12747059.409261601 10444511.323384074
 
 Those example effective sizes apply only to the supplied SOCS3g1 experiment.
 For your own data, use your own effective library sizes, in the same order as
 --replicates. The manuscript used retained fragments times the library's TMM
-factor. Each BED must contain exactly three columns (chrom, start0, end0), one
+factor estimated from background bins. The Rohatgi analysis used strand-oriented
+200-bp fragments inferred from QC-filtered single-end reads. Each BED must contain exactly three columns (chrom, start0, end0), one
 record per retained fragment. A fragment contributes once to every 501-bp window
 it overlaps, centered on the locus summit. Signal per replicate is fragment count
 times 1,000,000 divided by its effective library size. A zero gives a zero geometric
 mean. There is no minimum fold enrichment or nCPM threshold beyond the MACS3 calls.
 
-With nCPM and a specified target, strong_off_target flags the top 5% of
-replicated off-target loci for the guide, rounded up. Supplying --shortlist
-adds shortlisted_seed_count, the number of shortlisted seed–PAM intervals
-overlapping the peak. On promoter rows, best_branch_rank and best_eta give the
-genome-wide rank and score of the highest-ranked overlap within the TSS window.
-A tested peak with zero overlaps has a count of 0. A promoter with no eligible
-overlap has NA for the rank and score. Columns appear when their inputs are supplied.
+replicated_peaks.tsv gives one row per measured locus. With a specified target and
+nCPM, strong_off_target marks the highest ceil(0.05 x number of off-target peaks)
+within that guide. This column appears only when both target and nCPM are available.
+
+For the Rohatgi peak analysis use --summit-source replicates and --support-bed
+FILE. The former selects the highest-enrichment directly supported replicate call.
+The latter requires at least one base of overlap with a same-guide external BED in
+the analysis assembly. Supply published replicate-supported loci after unique
+reciprocal liftOver to hg19. The in-house summit rule (--summit-source core) also
+considers pooled calls overlapping the selected replicate core.
+
+An optional --shortlist FILE from the guides command adds shortlisted_seed_count
+to each peak. Each same-guide 11-bp seed-plus-PAM footprint overlapping the full
+called interval by at least one base counts once. A count of zero means no
+shortlisted footprint overlaps the peak. For each linked TSS, best_eta
+and best_branch_rank describe the highest-ranked overlapping seed whose midpoint
+also lies in that TSS window. A promoter link with no qualifying overlap has NA
+for both fields. All three shortlist columns appear only with --shortlist. Each peak remains one
+observation even when it contains several seeds. RNA comparisons use separately
+prepared gene-level contrasts.
 
 promoter_peaks.tsv contains the ranked candidates, individual signals and units,
 genes and pathway terms. With --target CHROM START0 END0, a locus overlapping the
@@ -145,17 +161,15 @@ the plus strand and s+6.5 on the minus strand, in zero-based base coordinates.
 The central 23-mer must contain only A/C/G/T. Chromosome ends truncate flanks.
 An unavailable post-PAM base gives a zero G indicator. If there are no callable
 flanking bases the site is counted, the score is NA and it is omitted from means
-and sums. All branch-passing sites are included without a top-percentile cutoff.
+and sums. These all-site summaries and detail rows are independent of the shortlist.
 
-guide_summary.tsv adds these fields to each input guide:
-  seed_8nt                 Guide seed, p8 through p1, written 5' to 3'.
-  extension_p9_p12         Required extension for the mismatch branch, p12 through p9.
-  promoter_sites           Distinct guide/start/strand sites near at least one TSS.
-  promoter_scored_sites    Sites contributing a valid eta to the summaries.
-  promoter_mean_eta        Arithmetic mean over those scored promoter sites.
-  promoter_sum_eta         Arithmetic sum over those scored promoter sites.
-  promoter_max_eta         Highest promoter eta for the guide.
-  genome_*                 The corresponding metrics over all selected contigs.
+shortlist.tsv.gz contains the per-guide Figure 3G ranks. The budget is the nearest
+integer to 5% of scorable, eligible branched sites, with halfway cases rounded to
+even. A guide with ten eligible sites selects zero. Score ties follow contig order
+(hg19 primary chromosome order by default, otherwise --contigs order or FASTA
+order), interval start and strand (+ before -). Promoter status has no effect on rank.
+The 11-bp seed_start0/seed_end0 overlap interval includes the NGG. predicted_nCPM
+is 2^eta, the fitted estimate on the original signal scale.
 
 sites.tsv.gz and shortlist.tsv.gz report full_spacer_match = 1 when all supplied
 bases match beside NGG (19/19 or 20/20). target_status is intended at the
@@ -166,6 +180,20 @@ overlapping an optional intended ChIP peak (target_peak_start0, target_peak_end0
 Use --emit-sites all to see full matches at any rank, including the intended site.
 multiple_perfect_matches in guide_summary.tsv is 1 when genome_perfect_matches
 exceeds one, including any perfect match at the intended site.
+
+guide_summary.tsv adds these fields to each input guide:
+  seed_8nt                 Guide seed, p8 through p1, written 5' to 3'.
+  extension_p9_p12         Required extension for the mismatch branch, p12 through p9.
+  promoter_sites           Distinct guide/start/strand sites near at least one TSS.
+  promoter_scored_sites    Sites contributing a valid eta to the summaries.
+  promoter_mean_eta        Arithmetic mean over those scored promoter sites.
+  promoter_sum_eta         Arithmetic sum over those scored promoter sites.
+  promoter_max_eta         Highest promoter eta for the guide.
+  genome_*                 The corresponding metrics over all selected contigs.
+  rank_eligible_sites      Number of scorable genome-wide sites in the ranking pool.
+  shortlist_sites          Number of selected sites genome-wide.
+  shortlist_promoter_sites Selected sites within the TSS window, counted once each.
+These three ranking counts are NA in summary-only mode. Guide rows retain input order.
 
 sites.tsv.gz and shortlist.tsv.gz include term_ids and term_names for nearby genes.
 The hg19 default is the same human GO Biological Process lookup used for ChIP peaks.
@@ -227,13 +255,31 @@ Gene Ontology Consortium and contributing annotators (https://geneontology.org/)
 Verification
 ------------
 
-Each run writes run.json with its parameters and counts. Finished examples are in
-examples/results. In a whole-hg19 scan, the five example guides reproduced all
-190,115 off-target candidates in the manuscript's branch_candidates.hg19.tsv.gz
-on guide, chromosome, position and strand. E12 matched exactly and the maximum
-absolute eta difference was below 6e-13. Of these, 3,642 passed the promoter window.
-The SOCS3g1 fragment-mode example reproduced all 46 archived promoter-associated
-locus intervals and summits (one intended). Each normalized height agreed to 1e-8 nCPM.
+Each run writes run.json with the parameters, signal units or scoring model, and
+counts. Finished examples are in examples/results. five_guides uses the default
+promoter detail mode. SOCS3g1_nCPM also passes the five-guide shortlist to peaks.
+The archived Figure 3G analysis excluded all full-spacer matches. This release
+ranks perfect matches at other loci alongside partial matches, subject to the
+intended-peak exclusion. Each of the nine manuscript guides had exactly one
+full-spacer match, at its intended target. Using the archived intended peak
+intervals, all 12,117 selected sites matched Figure 3G by guide, genomic
+interval, strand and rank. Maximum absolute eta
+difference from the printed archive was below 6e-13.
+
+                         Branched    Shortlist   All OT peaks   Strong OT   RNA events
+    Five in-house guides  190,115       9,506       860/1,767       81/91          4/5
+    Four Rohatgi guides    52,216       2,611     1,057/2,550      101/130       11/14
+
+The RNA check used the archived eligible events and tested overlap at the same
+RefSeq Select TSS. For the five in-house guides, all 1,772 replicated peak
+intervals and summits matched the archive when using the two replicate calls and
+the pooled calls. Heights from the replicate fragment BEDs and archived effective
+library sizes agreed within 3e-10 nCPM. The external support filter and
+replicate-only summit rule also reproduced the 2,554 archived Rohatgi intervals
+and summits using the published support intervals linked to the local calls. The
+external strong-peak check used the archived normalized heights. Within exact
+nCPM ties, this script orders loci by coordinates. Archived intermediate rounding
+can reorder tied peaks. The in-house strong-peak membership matched for every guide.
 
 Run the synthetic regression checks with:
 

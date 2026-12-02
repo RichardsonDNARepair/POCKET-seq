@@ -288,6 +288,95 @@ class Workflows(unittest.TestCase):
         self.assertEqual({r["core_start0"] for r in rows}, {"500"})
         self.assertEqual({r["locus_id"] for r in rows}, {"g|scaffold:500-570"})
 
+    def test_shortlist_exclusions_rounding_and_promoter_order(self):
+        variant = "A" + GUIDE[1:] + "AGG"
+        exact = GUIDE + "AGG"
+        sequence = list("T" * 30000)
+        sequence[100:123] = exact
+        sequence[150:173] = variant
+        sequence[220:243] = exact
+        for i in range(30):
+            start = 1000 + 900*i
+            sequence[start:start+23] = variant
+        fasta = self.root / "rank.fa"
+        fasta.write_text(">scaffold\n" + "".join(sequence) + "\n")
+        pysam.faidx(str(fasta))
+        # Only the last candidate is promoter-proximal.
+        self.tss.write_text("chrom\tTSS0\tstrand\tgene_id\tgene_name\nscaffold\t27116\t+\tid\tG\n")
+        guides = self.root / "rank.tsv"
+        guides.write_text("guide\tguide_sequence\ttarget_chrom\ttarget_start0\ttarget_end0"
+                          "\ttarget_peak_start0\ttarget_peak_end0\n"
+                          f"g\t{GUIDE}\tscaffold\t100\t123\t90\t173\n")
+        self.run_cmd("guides", "ranked", "--guides", guides, "--fasta", fasta, "--window", 1)
+        summary = read_rows(self.root / "ranked/guide_summary.tsv")[0]
+        self.assertEqual((summary["genome_perfect_matches"], summary["genome_sites"]), ("2", "32"))
+        self.assertEqual((summary["rank_eligible_sites"], summary["shortlist_sites"],
+                          summary["shortlist_promoter_sites"]), ("31", "2", "0"))
+        ranks = read_rows(self.root / "ranked/shortlist.tsv.gz")
+        self.assertEqual([(r["branch_rank"], r["start0"]) for r in ranks], [("1", "220"), ("2", "1000")])
+        self.assertEqual((ranks[0]["seed_start0"], ranks[0]["seed_end0"]), ("232", "243"))
+        self.assertAlmostEqual(float(ranks[0]["predicted_nCPM"]), 2**float(ranks[0]["eta"]))
+        self.assertEqual(len(read_rows(self.root / "ranked/sites.tsv.gz")), 1)
+
+        self.run_cmd("guides", "summary", "--guides", guides, "--fasta", fasta, "--emit-sites", "none")
+        self.assertEqual(read_rows(self.root / "summary/guide_summary.tsv")[0]["rank_eligible_sites"], "NA")
+        self.assertFalse((self.root / "summary/shortlist.tsv.gz").exists())
+
+    def test_plain_19nt_spacer_and_half_even_budget(self):
+        site = GUIDE + "AGG"
+        contigs = ["z", "a"]
+        fasta = self.root / "plain.fa"
+        with fasta.open("w") as f:
+            for chrom in contigs:
+                f.write(f">{chrom}\n" + ("T"*300 + site + "T"*300)*25 + "\n")
+        pysam.faidx(str(fasta))
+        guides = self.root / "plain.txt"
+        guides.write_text(GUIDE[1:].lower().replace("t", "u") + "\n" + GUIDE + "\n")
+        self.tss.write_text("chrom\tTSS0\tstrand\tgene_id\tgene_name\nz\t315\t+\tid1\tG\n")
+        self.run_cmd("guides", "plain", "--fasta", fasta, "--guides", guides, "--emit-sites", "shortlist")
+        short, full = read_rows(self.root / "plain/guide_summary.tsv")
+        self.assertEqual((short["guide"], short["rank_eligible_sites"], short["shortlist_sites"]),
+                         ("guide_1", "50", "2"))
+        self.assertEqual((full["genome_perfect_matches"], full["shortlist_sites"]), ("50", "2"))
+        sites = read_rows(self.root / "plain/shortlist.tsv.gz")
+        self.assertEqual([r["chrom"] for r in sites], ["z"] * 4)
+
+    def test_shortlist_overlap_and_strong_peak(self):
+        reps = [self.root / f"rep{i}.narrowPeak" for i in (1, 2)]
+        for i, path in enumerate(reps):
+            path.write_text(f"scaffold\t100\t200\tcore{i}\t0\t.\t4\t6\t4\t20\n")
+        pooled = self.root / "pool.narrowPeak"
+        pooled.write_text("scaffold\t100\t200\tpool\t0\t.\t8\t6\t4\t40\n")
+        common = ["--guide", "g", "--replicates", *reps, "--pooled", pooled, "--pathways", self.terms]
+        self.tss.write_text("chrom\tTSS0\tstrand\tgene_id\tgene_name\nscaffold\t123\t+\tid1\tGene1\n")
+        seeds = self.root / "shortlist.tsv"
+        seeds.write_text("guide\tchrom\tseed_start0\tseed_end0\tseed_mid0\tbranch_rank\teta\n"
+                         "g\tscaffold\t89\t100\t95.5\t1\t6\n"
+                         "g\tscaffold\t90\t101\t96.5\t2\t5\n"
+                         "g\tscaffold\t120\t131\t123.5\t3\t4\n"
+                         "g\tscaffold\t200\t211\t203.5\t4\t3\n")
+        beds = [self.root / f"r{i}.bed" for i in (1, 2)]
+        for path in beds:
+            path.write_text("scaffold\t90\t102\n")
+        support = self.root / "support.bed"
+        support.write_text("scaffold\t199\t210\n")
+        self.run_cmd("peaks", "overlaps", *common, "--target", "scaffold", 50, 73,
+                     "--window", 5, "--summit-source", "replicates", "--support-bed", support,
+                     "--shortlist", seeds, "--signal", "nCPM", "--fragments", *beds,
+                     "--effective-sizes", 1000000, 1000000)
+        locus, = read_rows(self.root / "overlaps/replicated_peaks.tsv")
+        gene, = read_rows(self.root / "overlaps/promoter_peaks.tsv")
+        self.assertEqual((locus["summit0"], locus["shortlisted_seed_count"], locus["strong_off_target"]),
+                         ("120", "2", "1"))
+        self.assertEqual((gene["best_branch_rank"], gene["best_eta"]), ("3", "4.0"))
+        self.run_cmd("peaks", "core", *common)
+        self.assertEqual(read_rows(self.root / "core/replicated_peaks.tsv")[0]["summit0"], "140")
+        with self.assertRaises(SystemExit):
+            self.run_cmd("peaks", "missing_fragments", *common, "--signal", "nCPM")
+        with self.assertRaises(SystemExit):
+            self.run_cmd("peaks", "mixed_units", *common, "--signal", "fold_enrichment",
+                         "--fragments", *beds, "--effective-sizes", 1000000, 1000000)
+
     def test_empty_and_invalid_input(self):
         files=[self.root/"one.narrowPeak",self.root/"two.narrowPeak"]
         for f in files:f.write_text("")
