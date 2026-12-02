@@ -257,11 +257,18 @@ def run(args, out, promoters, contigs):
         signal_fields.extend([f"rep{i}_peak", f"rep{i}_FE", f"rep{i}_signal"])
         if args.fragments:
             signal_fields.append(f"rep{i}_fragments")
-    rank_fields = ["off_target_rank", "strong_off_target", "shortlisted_seed_count"]
+    report_strength = unit == "nCPM" and target is not None
+    rank_fields = ["off_target_rank"]
+    if report_strength:
+        rank_fields.append("strong_off_target")
+    if selected is not None:
+        rank_fields.append("shortlisted_seed_count")
     peak_fields = base_fields + signal_fields + rank_fields
     gene_fields = (base_fields + ["promoter_rank"] + signal_fields
                    + ["gene_id", "gene_name", "transcript", "TSS0", "gene_strand",
-                      "signed_distance_bp", "term_ids", "term_names"] + rank_fields + ["best_branch_rank", "best_eta"])
+                      "signed_distance_bp", "term_ids", "term_names"] + rank_fields)
+    if selected is not None:
+        gene_fields.extend(["best_branch_rank", "best_eta"])
     off_targets = sum(p["target_status"] == "off_target" for p in loci)
     strong_limit = (off_targets + 19) // 20
     off_target_rank = rank = links = annotated = on_links = 0
@@ -269,14 +276,17 @@ def run(args, out, promoters, contigs):
           table_writer(out / "promoter_peaks.tsv", gene_fields) as writer,
           table_writer(out / "intended_promoters.tsv", gene_fields) as controls):
         for locus in loci:
-            hits = selected.overlaps(locus["chrom"], locus["start0"], locus["end0"]) if selected is not None else []
-            locus.update(off_target_rank="NA", strong_off_target="NA",
-                         shortlisted_seed_count=len(hits) if selected is not None else "NA")
-            if locus["target_status"] == "off_target":
+            hits = []
+            if selected is not None:
+                hits = selected.overlaps(locus["chrom"], locus["start0"], locus["end0"])
+                locus["shortlisted_seed_count"] = len(hits)
+            is_off_target = locus["target_status"] == "off_target"
+            locus["off_target_rank"] = "NA"
+            if is_off_target:
                 off_target_rank += 1
                 locus["off_target_rank"] = off_target_rank
-                if unit == "nCPM":
-                    locus["strong_off_target"] = int(off_target_rank <= strong_limit)
+            if report_strength:
+                locus["strong_off_target"] = int(off_target_rank <= strong_limit) if is_off_target else "NA"
             genome.writerow(locus)
             genes = promoters.near(locus["chrom"], locus["summit0"], args.window)
             if not genes:
@@ -286,15 +296,18 @@ def run(args, out, promoters, contigs):
                 rank += 1
             for gene in genes:
                 terms = gene_terms.for_gene(gene.gene_id, gene.gene_name)
-                best = min((seed for seed in hits if abs(seed.midpoint-gene.position) <= args.window),
-                           key=attrgetter("rank"), default=None)
-                row = dict(locus, best_branch_rank=best.rank if best else "NA", best_eta=best.eta if best else "NA",
+                row = dict(locus,
                            promoter_rank="NA" if intended else rank,
                            gene_id=gene.gene_id, gene_name=gene.gene_name, transcript=gene.transcript,
                            TSS0=gene.position, gene_strand=gene.strand,
                            signed_distance_bp=gene.distance(locus["summit0"]),
                            term_ids=";".join(term for term, _ in terms),
                            term_names=";".join(label for _, label in terms))
+                if selected is not None:
+                    best = min((seed for seed in hits if abs(seed.midpoint-gene.position) <= args.window),
+                               key=attrgetter("rank"), default=None)
+                    row["best_branch_rank"] = best.rank if best else "NA"
+                    row["best_eta"] = best.eta if best else "NA"
                 if intended:
                     controls.writerow(row)
                     on_links += 1

@@ -197,7 +197,8 @@ class Workflows(unittest.TestCase):
                       "scaffold\t1301\t1310\t1306\t20\t4\tz\n")
         pooled=self.root/"pooled.narrowPeak"
         pooled.write_text(narrow(803,815,"bridge",50,812))
-        args=("--guide","g","--replicates",p1,p2,"--pooled",pooled,"--pathways",self.terms,"--target","scaffold","490","513")
+        inputs=("--guide","g","--replicates",p1,p2,"--pooled",pooled,"--pathways",self.terms)
+        args=(*inputs,"--target","scaffold","490","513")
         self.run_cmd("peaks","fe",*args)
         rows=read_rows(self.root/"fe/promoter_peaks.tsv")
         self.assertEqual(len(rows),1)
@@ -205,6 +206,10 @@ class Workflows(unittest.TestCase):
         self.assertAlmostEqual(float(rows[0]["signal_geomean"]),6)
         self.assertEqual(rows[0]["term_names"],"Example pathway")
         self.assertEqual(len(read_rows(self.root/"fe/intended_promoters.tsv")),2)
+        seed_fields = {"shortlisted_seed_count", "best_branch_rank", "best_eta"}
+        for table in ("replicated_peaks", "promoter_peaks", "intended_promoters"):
+            first = read_rows(self.root / "fe" / (table + ".tsv"))[0]
+            self.assertTrue((seed_fields | {"strong_off_target"}).isdisjoint(first))
         bed1=self.root/"fr1.bed";bed2=self.root/"fr2.bed"
         bed1.write_text("scaffold\t349\t350\nscaffold\t350\t351\nscaffold\t351\t352\n")
         bed2.write_text("scaffold\t0\t1\n")
@@ -212,6 +217,18 @@ class Workflows(unittest.TestCase):
         row=read_rows(self.root/"counts/promoter_peaks.tsv")[0]
         self.assertEqual((row["rep1_fragments"],row["rep2_fragments"],row["signal_unit"]),("2","1","nCPM"))
         self.assertAlmostEqual(float(row["signal_geomean"]),math.sqrt(2))
+        self.assertEqual(row["strong_off_target"], "1")
+        self.assertTrue(seed_fields.isdisjoint(row))
+
+        seeds = self.root / "shortlist.tsv"
+        seeds.write_text("guide\tchrom\tseed_start0\tseed_end0\tseed_mid0\tbranch_rank\teta\n"
+                         "g\tscaffold\t100\t111\t104.5\t7\t2.5\n")
+        self.run_cmd("peaks", "linked", *inputs, "--shortlist", seeds, "--fragments", bed1, bed2,
+                     "--effective-sizes", "1000000", "1000000")
+        linked = read_rows(self.root / "linked/promoter_peaks.tsv")
+        self.assertTrue(all("strong_off_target" not in r for r in linked))
+        self.assertEqual({(r["shortlisted_seed_count"], r["best_branch_rank"], r["best_eta"]) for r in linked},
+                         {("1", "7", "2.5"), ("0", "NA", "NA")})
         with self.assertRaises(SystemExit):self.run_cmd("peaks","invalid","--guide","g","--replicates",p1,p1,"--pathways",self.terms)
         self.assertFalse((self.root/"invalid").exists())
 

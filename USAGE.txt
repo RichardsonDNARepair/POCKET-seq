@@ -64,6 +64,14 @@ it overlaps, centered on the locus summit. Signal per replicate is fragment coun
 times 1,000,000 divided by its effective library size. A zero gives a zero geometric
 mean. There is no minimum fold enrichment or nCPM threshold beyond the MACS3 calls.
 
+With nCPM and a specified target, strong_off_target flags the top 5% of
+replicated off-target loci for the guide, rounded up. Supplying --shortlist
+adds shortlisted_seed_count, the number of shortlisted seed–PAM intervals
+overlapping the peak. On promoter rows, best_branch_rank and best_eta give the
+genome-wide rank and score of the highest-ranked overlap within the TSS window.
+A tested peak with zero overlaps has a count of 0. A promoter with no eligible
+overlap has NA for the rank and score. Columns appear when their inputs are supplied.
+
 promoter_peaks.tsv contains the ranked candidates, individual signals and units,
 genes and pathway terms. With --target CHROM START0 END0, a locus overlapping the
 intended interval is separated into intended_promoters.tsv if it qualifies as a
