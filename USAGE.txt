@@ -147,6 +147,16 @@ guide_summary.tsv adds these fields to each input guide:
   promoter_max_eta         Highest promoter eta for the guide.
   genome_*                 The corresponding metrics over all selected contigs.
 
+sites.tsv.gz and shortlist.tsv.gz report full_spacer_match = 1 when all supplied
+bases match beside NGG (19/19 or 20/20). target_status is intended at the
+verified target, off_target elsewhere when the target is known, and unknown
+when no target was verified. The shortlist ranks scorable full and partial
+matches together by eta. It excludes the verified target and seed–PAM footprints
+overlapping an optional intended ChIP peak (target_peak_start0, target_peak_end0).
+Use --emit-sites all to see full matches at any rank, including the intended site.
+multiple_perfect_matches in guide_summary.tsv is 1 when genome_perfect_matches
+exceeds one, including any perfect match at the intended site.
+
 sites.tsv.gz and shortlist.tsv.gz include term_ids and term_names for nearby genes.
 The hg19 default is the same human GO Biological Process lookup used for ChIP peaks.
 Within each gene, semicolons separate terms in corresponding ID/name order. For

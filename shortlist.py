@@ -18,14 +18,15 @@ def ranking_database():
     with closing(sqlite3.connect("")) as db:
         db.execute("""CREATE TABLE candidate (
             guide TEXT, contig INTEGER, start INTEGER, strand TEXT, eta REAL,
-            sequence TEXT, mismatches INTEGER, e12 REAL, gc REAL, post TEXT
+            sequence TEXT, mismatches INTEGER, e12 REAL, gc REAL, post TEXT,
+            full_spacer_match INTEGER, target_status TEXT
         )""")
         yield db
 
 
-def add_candidate(db, guide, contig, start, strand, eta, sequence, mismatches, e12, gc, post):
-    db.execute("INSERT INTO candidate VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-               (guide, contig, start, strand, eta, sequence, mismatches, e12, gc, post))
+def add_candidate(db, guide, contig, start, strand, eta, sequence, mismatches, e12, gc, post, full_match, status):
+    db.execute("INSERT INTO candidate VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               (guide, contig, start, strand, eta, sequence, mismatches, e12, gc, post, full_match, status))
 
 
 def write_shortlist(db, path, guides, contigs, promoters, window, gene_terms):
@@ -34,14 +35,16 @@ def write_shortlist(db, path, guides, contigs, promoters, window, gene_terms):
     selected, proximal = Counter(), Counter()
     fields = ["guide", "branch_rank", "chrom", "start0", "end0", "strand", "seed_start0",
               "seed_end0", "seed_mid0", "sequence_5to3", "seed_mismatches", "E12", "GC250",
-              "post1_G", "eta", "predicted_nCPM", "promoter_gene_ids", "promoter_gene_names", "term_ids", "term_names"]
+              "post1_G", "eta", "predicted_nCPM", "promoter_gene_ids", "promoter_gene_names", "term_ids", "term_names",
+              "full_spacer_match", "target_status"]
     with table_writer(path, fields) as writer:
         for guide in guides:
             budget = round(eligible.get(guide, 0) / 20)
-            rows = db.execute("""SELECT contig, start, strand, eta, sequence, mismatches, e12, gc, post
+            rows = db.execute("""SELECT contig, start, strand, eta, sequence, mismatches, e12, gc, post,
+                    full_spacer_match, target_status
                 FROM candidate WHERE guide = ? ORDER BY eta DESC, contig, start, strand LIMIT ?""",
                 (guide, budget))
-            for rank, (contig, start, strand, eta, seq, mm, e12, gc, post) in enumerate(rows, 1):
+            for rank, (contig, start, strand, eta, seq, mm, e12, gc, post, full_match, status) in enumerate(rows, 1):
                 chrom = contigs[contig]
                 left, right = seed_pam_bounds(start, strand)
                 center = start + (15.5 if strand == "+" else 6.5)
@@ -49,7 +52,8 @@ def write_shortlist(db, path, guides, contigs, promoters, window, gene_terms):
                 writer.writerow(dict(guide=guide, branch_rank=rank, chrom=chrom, start0=start,
                     end0=start+23, strand=strand, seed_start0=left, seed_end0=right, seed_mid0=center,
                     sequence_5to3=seq, seed_mismatches=mm, E12=e12, GC250=gc, post1_G=int(post == "G"),
-                    eta=eta, predicted_nCPM=2**eta, **gene_terms.site_fields(nearby)))
+                    eta=eta, predicted_nCPM=2**eta, full_spacer_match=full_match, target_status=status,
+                    **gene_terms.site_fields(nearby)))
                 selected[guide] += 1
                 proximal[guide] += bool(nearby)
     return {guide: (eligible.get(guide, 0), selected[guide], proximal[guide]) for guide in guides}

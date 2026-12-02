@@ -104,11 +104,59 @@ class Workflows(unittest.TestCase):
         self.assertEqual(int(summary["copy"]["genome_sites"]), len(genome)+1)
         self.assertEqual(summary["copy"]["genome_sum_eta"],summary["short"]["genome_sum_eta"])
         self.assertEqual(summary["zero"]["genome_sites"],"0")
+        self.assertEqual(summary["zero"]["multiple_perfect_matches"], "0")
         self.assertEqual(summary["zero"]["genome_mean_eta"],"NA")
         self.assertEqual(summary["zero"]["genome_sum_eta"],"0.0")
         reference_model = HeightModel()
         self.assertEqual(reference_model.e12(GUIDE,GUIDE+"CGG"),9.51)
         self.assertAlmostEqual(reference_model.eta(9.51,.752,"C"),5.7009811201)
+
+    def test_rank_full_matches_by_supplied_length_and_target_coordinates(self):
+        exact = GUIDE + "TGG"
+        distal = "A" + GUIDE[1:] + "TGG"
+        partial = "AA" + GUIDE[2:] + "TGG"
+        sites = [exact, exact.translate(RC)[::-1], distal] + [partial] * 37 + [exact]
+        fasta = self.root / "perfect.fa"
+        fasta.write_text(">scaffold\n" + "".join("T"*300 + site + "T"*300 for site in sites) + "\n")
+        pysam.faidx(str(fasta))
+        guides = self.root / "guides.tsv"
+        guides.write_text("guide\tguide_sequence\ttarget_chrom\ttarget_start0\ttarget_end0"
+                          "\ttarget_peak_start0\ttarget_peak_end0\n"
+                          f"known20\t{GUIDE}\tscaffold\t300\t323\t\t\n"
+                          f"known19\t{GUIDE[1:]}\tscaffold\t300\t323\t\t\n"
+                          f"unknown20\t{GUIDE}\t\t\t\t\t\n"
+                          f"unknown19\t{GUIDE[1:]}\t\t\t\t\t\n"
+                          f"masked\t{GUIDE}\tscaffold\t300\t323\t300\t946\n")
+        self.run_cmd("guides", "matches", "--guides", guides, "--fasta", fasta, "--emit-sites", "all")
+        out = self.root / "matches"
+        summaries = read_rows(out / "guide_summary.tsv")
+        shortlist = read_rows(out / "shortlist.tsv.gz")
+        details = {(r["guide"], r["start0"], r["strand"]): r for r in read_rows(out / "sites.tsv.gz")}
+        # All sites tie on eta. Coordinates distinguish eligible sites at the cutoff.
+        expected_ranks = {
+            "known20": (40, ["923", "1546"]), "known19": (40, ["923", "1546"]),
+            "unknown20": (41, ["300", "923"]), "unknown19": (41, ["300", "923"]),
+            "masked": (39, ["1546", "2169"]),
+        }
+        for row in summaries:
+            guide = row["guide"]
+            known = row["target_status"] == "specified"
+            count, starts = expected_ranks[guide]
+            self.assertEqual(int(row["genome_perfect_matches"]), 4 if guide.endswith("19") else 3)
+            self.assertEqual(row["multiple_perfect_matches"], "1")
+            self.assertEqual(int(row["rank_eligible_sites"]), count)
+            self.assertEqual(row["shortlist_sites"], "2")
+            selected = [r for r in shortlist if r["guide"] == guide]
+            self.assertEqual([r["start0"] for r in selected], starts)
+            for hit in selected:
+                detail = details[guide, hit["start0"], hit["strand"]]
+                self.assertEqual(hit["full_spacer_match"], detail["full_spacer_match"])
+                self.assertEqual(hit["target_status"], "off_target" if known else "unknown")
+                self.assertEqual(hit["target_status"], detail["target_status"])
+            self.assertEqual(details[guide, "300", "+"]["target_status"], "intended" if known else "unknown")
+            self.assertEqual(details[guide, "923", "-"]["full_spacer_match"], "1")
+            self.assertEqual(details[guide, "1546", "+"]["full_spacer_match"], "1" if guide.endswith("19") else "0")
+            self.assertEqual(details[guide, str(300 + 623*40), "+"]["full_spacer_match"], "1")
 
     def test_replication_targets_go_and_units(self):
         def narrow(a,b,name,fe,summit,q=4):

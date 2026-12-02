@@ -22,7 +22,7 @@ METRICS = ["sites", "scored_sites", "mean_eta", "sum_eta", "max_eta"]
 RANK_FIELDS = ["rank_eligible_sites", "shortlist_sites", "shortlist_promoter_sites"]
 SUMMARY = ["seed_8nt", "extension_p9_p12", "target_status", "excluded_intended_sites",
            "genome_perfect_matches", *["genome_" + k for k in METRICS],
-           *["promoter_" + k for k in METRICS], *RANK_FIELDS]
+           *["promoter_" + k for k in METRICS], *RANK_FIELDS, "multiple_perfect_matches"]
 SITE_FIELDS = ["guide", "chrom", "start0", "end0", "strand", "sequence_5to3", "genomic_seed_8nt",
                "seed_mid0", "seed_mismatches", "branch", "full_spacer_match", "E12", "GC250",
                "callable_flank_bases", "post_PAM_base", "post1_G", "eta", "target_status",
@@ -248,6 +248,7 @@ def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoter
             nearby = promoters.near(chrom, center, window)
             for guide in by_sequence[spacer_seq]:
                 intended = targets.get(guide) == (chrom, start, strand)
+                status = "intended" if intended else ("off_target" if guide in targets else "unknown")
                 perfect[guide] += int(full_match)
                 if intended:
                     excluded[guide] += 1
@@ -256,14 +257,13 @@ def enumerate_sites(fasta, contigs, by_sequence, targets, peaks, model, promoter
                     if nearby:
                         proximal[guide].add(eta)
 
-                exact_20mer = site[:20] == spacer_seq
-                if (db is not None and eta is not None and not intended and not exact_20mer
+                if (db is not None and eta is not None and not intended
                         and not overlaps_intended_peak(peaks.get(guide), chrom, left, right)):
-                    add_candidate(db, guide, contig_index, start, strand, eta, site, mismatches, energy, gc, post)
+                    add_candidate(db, guide, contig_index, start, strand, eta, site, mismatches, energy, gc, post,
+                                  full_match, status)
 
                 if scope != "all" and not (scope == "promoter" and nearby):
                     continue
-                status = "intended" if intended else ("off_target" if guide in targets else "unknown")
                 writer.writerow(dict(guide=guide, chrom=chrom, start0=start, end0=start+23, strand=strand,
                     sequence_5to3=site, genomic_seed_8nt=site[12:20], seed_mid0=center, seed_mismatches=mismatches,
                     branch="exact8" if mismatches == 0 else "one_mm_plus_exact_p9_p12",
@@ -313,7 +313,8 @@ def run(args, out, promoters, contigs):
                 raise ValueError(f"{guide}: expected exactly one verified intended site")
             writer.writerow(dict(row, seed_8nt=seq[-8:], extension_p9_p12=seq[-12:-8],
                 target_status="specified" if guide in targets else "unknown", excluded_intended_sites=excluded[guide],
-                genome_perfect_matches=perfect[guide], **genome[guide].values("genome"),
+                genome_perfect_matches=perfect[guide], multiple_perfect_matches=int(perfect[guide] > 1),
+                **genome[guide].values("genome"),
                 **proximal[guide].values("promoter"), **dict(zip(RANK_FIELDS, rank_counts.get(guide, ("NA",)*3)))))
     return dict(model=model.model_id, contigs_scanned=chosen, guide_rows=len(guides), unique_spacers=len(by_sequence),
                 original_weissman_top5=top5, exact_word_summary=bulk, emitted_site_scope=scope,
